@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react'
+import { fromInput, type DroppedFile } from '../lib/dropped'
 
 type Props = {
-  onFiles: (files: File[]) => void
+  onFiles: (files: DroppedFile[]) => void
   onSample: () => void
   busy: boolean
   hasRides: boolean
@@ -10,6 +11,12 @@ type Props = {
 /** The three ways in, in the order we recommend them. */
 export function AddRide({ onFiles, onSample, busy, hasRides }: Props) {
   const input = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
+  const pick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = fromInput(e.target.files ?? [])
+    e.target.value = ''
+    if (files.length) onFiles(files)
+  }
   const [over, setOver] = useState(false)
 
   return (
@@ -37,7 +44,9 @@ export function AddRide({ onFiles, onSample, busy, hasRides }: Props) {
         onDrop={() => setOver(false)}
       >
         <p className="drop-title">{busy ? 'Reading…' : 'Drop a ride file here'}</p>
-        <p className="quiet">.FIT, .GPX, or Apple Health's export.zip. Several files at once is fine.</p>
+        <p className="quiet">
+          .FIT, .GPX, or Apple Health's export.zip (or the folder it unzips to). Several files at once is fine.
+        </p>
         <div className="drop-actions">
           <button type="button" className="btn primary" disabled={busy} onClick={() => input.current?.click()}>
             Choose a file
@@ -52,12 +61,16 @@ export function AddRide({ onFiles, onSample, busy, hasRides }: Props) {
           accept=".fit,.gpx,.zip,application/zip,application/gpx+xml"
           multiple
           hidden
-          onChange={(e) => {
-            const files = [...(e.target.files ?? [])]
-            e.target.value = ''
-            if (files.length) onFiles(files)
-          }}
+          onChange={pick}
         />
+        {/* Safari on a Mac unzips the export as it downloads, leaving a folder instead of a zip. */}
+        <input ref={folderInput} type="file" hidden onChange={pick} {...{ webkitdirectory: '' }} />
+        <p className="fine drop-alt">
+          Export already unzipped?{' '}
+          <button type="button" className="link" disabled={busy} onClick={() => folderInput.current?.click()}>
+            Choose the apple_health_export folder
+          </button>
+        </p>
       </div>
 
       <h2 className="section-title">Three ways to get a ride out</h2>
@@ -78,7 +91,7 @@ export function AddRide({ onFiles, onSample, busy, hasRides }: Props) {
           <ol>
             <li>On your iPhone: Health → your picture → Export All Health Data.</li>
             <li>Send the export.zip to this device.</li>
-            <li>Drop the zip here, then pick which rides to add.</li>
+            <li>Drop the zip here (or the folder, if your Mac unzipped it), then pick which rides to add.</li>
           </ol>
           <p className="fine">The export can be over 1 GB. It is read in place, in your browser; nothing is uploaded.</p>
         </li>

@@ -13,8 +13,28 @@ const MOVING_MS = 1.0
 export const MIN_STOP_S = 90
 /** Pauses closer together than this are the same stop. */
 const SAME_STOP_M = 150
+/** A wait that begins within this distance of the start is getting ready, not a stop on the ride. */
+const START_ZONE_M = 400
 /** GPS steps faster than this are treated as jumps, not riding (100 km/h). */
 const JUMP_MS = 28
+/** Faster than this isn't everyday cycling (70 km/h). Always flagged, never named as Fastest. */
+const TOO_FAST_MS = 70 / 3.6
+/** Once a stretch breaks TOO_FAST_MS, the run-up and run-down around it are set aside too, down to this speed (45 km/h). */
+const TOO_FAST_EDGE_MS = 45 / 3.6
+/** Too fast for this long in total reads as a car, bus or train, and the ride's speeds stop being trusted. */
+const VEHICLE_S = 20
+/** Speeding up faster than this is the GPS, not the rider: 2.5 m/s² is 0 to 27 km/h in three seconds. */
+const MAX_ACCEL_MS2 = 2.5
+/** Acceleration is measured across this many seconds of the smoothed speed. */
+const ACCEL_WINDOW_S = 3
+/** A whole recording averaging more than this while moving, for at least AVG_MIN_S, isn't a pedal bike (35 km/h). */
+const AVG_TOO_FAST_MS = 35 / 3.6
+const AVG_MIN_S = 600
+/** One stop this long, and at least this share of the file, is a recording left running, not a stop. */
+const LEFT_RUNNING_S = 3600
+const LEFT_RUNNING_SHARE = 0.5
+/** This many points in a row at exactly 0 m is the altimeter not reporting, not sea level. */
+const ELE_DROPOUT_RUN = 10
 /** Elevation is averaged over this distance either side of a point. */
 const ELE_WINDOW_M = 60
 /** A rise must be at least this high and this long to be called a climb. */
@@ -46,10 +66,14 @@ export type Climb = {
 export type Issue =
   | { kind: 'no-time' }
   | { kind: 'gps-jumps'; count: number; meters: number }
+  | { kind: 'too-fast'; seconds: number; peakMs: number; atM: number; limitMs: number; vehicle: boolean }
+  | { kind: 'speed-glitch'; count: number; peakMs: number; atM: number }
+  | { kind: 'fast-average'; avgMs: number; limitMs: number; movingS: number }
+  | { kind: 'ele-dropout'; seconds: number; atStart: boolean; whole: boolean }
   | { kind: 'drift'; meters: number }
   | { kind: 'distance-mismatch'; deviceM: number; trackM: number }
   | { kind: 'low-accuracy'; share: number }
-  | { kind: 'left-running'; stopS: number; elapsedS: number }
+  | { kind: 'left-running'; stopS: number; elapsedS: number; atM: number }
   | { kind: 'hr-gaps'; coverage: number }
   | { kind: 'too-short' }
   | { kind: 'not-cycling'; sport: string }
@@ -72,6 +96,10 @@ export type Analysis = {
   hr: Float32Array
   moving: Uint8Array
   stops: Stop[]
+  /** Seconds waiting at the very start before getting going. Not a stop. */
+  startWaitS: number
+  /** One long sit that reads as a recording left running. Not a stop either. */
+  leftRunning: { atM: number; durationS: number } | null
   /** Seconds in the named stops, and in the shorter pauses that didn't make the list. */
   stoppedS: number
   shortPausesS: number
@@ -80,6 +108,10 @@ export type Analysis = {
   maxEle: number
   climbs: Climb[]
   fastest: { idx: number; ms: number; atM: number; slope: 'down' | 'flat' | 'up' | 'unknown' } | null
+  /** Some speeds were too fast or too sudden for a bike and were kept out of Fastest. */
+  speedSuspect: boolean
+  /** Too fast, for too long, to be a pedal bike: no Fastest is named and speeds aren't compared. */
+  inVehicle: boolean
   heart: {
     avg: number
     max: number
@@ -215,9 +247,33 @@ export function analyze(ride: Ride): Analysis {
 
   // ---- elevation ----------------------------------------------------------
   const ele = new Float32Array(n)
+  // Apple Watch can write exactly 0 m until its altimeter reports. Read as real, that is a cliff at the start.
+  const eleGap = new Uint8Array(n)
+  let gapS = 0
+  let gapAtStart = false
+  for (let i = 0; i < n; ) {
+    if (tr.ele[i] !== 0) {
+      i++
+      continue
+    }
+    let j = i
+    while (j < n && tr.ele[j] === 0) j++
+    if (j - i >= ELE_DROPOUT_RUN) {
+      if (i === 0) gapAtStart = true
+      for (let k = i; k < j; k++) {
+        eleGap[k] = 1
+        if (dt[k] <= 30) gapS += dt[k]
+      }
+    }
+    i = j
+  }
+  const eleOk = (i: number) => Number.isFinite(tr.ele[i]) && !eleGap[i]
   let eleCount = 0
-  for (let i = 0; i < n; i++) if (Number.isFinite(tr.ele[i])) eleCount++
+  for (let i = 0; i < n; i++) if (eleOk(i)) eleCount++
   const hasEle = eleCount >= n * 0.5
+  if (eleCount < n && eleGap.some((x) => x === 1)) {
+    issues.push({ kind: 'ele-dropout', seconds: gapS, atStart: gapAtStart, whole: !hasEle })
+  }
   let minEle = 0
   let maxEle = 0
   let gainM = 0
@@ -225,7 +281,7 @@ export function analyze(ride: Ride): Analysis {
     const filled = new Float64Array(n)
     let last = NaN
     for (let i = 0; i < n; i++) {
-      if (Number.isFinite(tr.ele[i])) last = tr.ele[i]
+      if (eleOk(i)) last = tr.ele[i]
       filled[i] = last
     }
     for (let i = n - 1; i >= 0; i--) {
@@ -258,11 +314,16 @@ export function analyze(ride: Ride): Analysis {
   }
 
   const stops: Stop[] = []
+  let startWaitS = 0
   if (hasTime) {
     // Shuffling around a cafe or a viewpoint is one stop, not five.
     let open: Stop | null = null
     const close = () => {
-      if (open && open.durationS >= MIN_STOP_S) stops.push(open)
+      if (open && open.durationS >= MIN_STOP_S) {
+        // Standing around before the ride has really begun isn't a stop along the way.
+        if (open.atM <= START_ZONE_M && stops.length === 0) startWaitS += open.durationS
+        else stops.push(open)
+      }
       open = null
     }
     for (const run of runsOf(moving, dt, 0)) {
@@ -277,16 +338,46 @@ export function analyze(ride: Ride): Analysis {
     }
     close()
   }
+  // One sit that is most of the file is a recording left running: say that once, and don't also call it a stop.
+  let leftRunning: Analysis['leftRunning'] = null
+  const isLeftRunning = (seconds: number) => seconds >= LEFT_RUNNING_S && seconds >= elapsedS * LEFT_RUNNING_SHARE
+  if (isLeftRunning(startWaitS)) {
+    leftRunning = { atM: 0, durationS: startWaitS }
+    startWaitS = 0
+  } else {
+    const longestAt = stops.reduce((best, s, i) => (best < 0 || s.durationS > stops[best].durationS ? i : best), -1)
+    if (longestAt >= 0 && isLeftRunning(stops[longestAt].durationS)) {
+      const [s] = stops.splice(longestAt, 1)
+      leftRunning = { atM: s.atM, durationS: s.durationS }
+    }
+  }
+  if (leftRunning) issues.push({ kind: 'left-running', stopS: leftRunning.durationS, elapsedS, atM: leftRunning.atM })
   const stoppedS = stops.reduce((sum, s) => sum + s.durationS, 0)
-  const shortPausesS = Math.max(0, elapsedS - movingS - stoppedS)
+  const shortPausesS = Math.max(0, elapsedS - movingS - stoppedS - startWaitS - (leftRunning?.durationS ?? 0))
 
   const climbs = hasEle ? findClimbs(ele, d, dt, moving, minEle, maxEle) : []
 
   // ---- fastest ------------------------------------------------------------
+  const suspect = hasTime ? findSuspectSpeed(v, t, dt) : null
+  const tooFastLong = suspect?.fast != null && suspect.fast.seconds >= VEHICLE_S
+  if (suspect?.fast) {
+    const x = suspect.fast
+    issues.push({ kind: 'too-fast', seconds: x.seconds, peakMs: v[x.peakIdx], atM: d[x.peakIdx], limitMs: TOO_FAST_MS, vehicle: tooFastLong })
+  }
+  const avgMs = movingS > 0 ? distanceM / movingS : 0
+  const fastAverage = hasTime && movingS >= AVG_MIN_S && avgMs > AVG_TOO_FAST_MS
+  if (fastAverage && !tooFastLong) issues.push({ kind: 'fast-average', avgMs, limitMs: AVG_TOO_FAST_MS, movingS })
+  const inVehicle = tooFastLong || fastAverage
+  if (suspect?.glitches) {
+    const x = suspect.glitches
+    issues.push({ kind: 'speed-glitch', count: x.count, peakMs: v[x.peakIdx], atM: d[x.peakIdx] })
+  }
   let fastest: Analysis['fastest'] = null
-  if (hasTime && movingS > 0) {
+  if (hasTime && movingS > 0 && !inVehicle) {
     let best = -1
-    for (let i = 1; i < n; i++) if (moving[i] && (best < 0 || v[i] > v[best])) best = i
+    for (let i = 1; i < n; i++) {
+      if (moving[i] && !suspect?.mask[i] && (best < 0 || v[i] > v[best])) best = i
+    }
     if (best >= 0) {
       let slope: 'down' | 'flat' | 'up' | 'unknown' = 'unknown'
       if (hasEle) {
@@ -399,10 +490,6 @@ export function analyze(ride: Ride): Analysis {
     }
   }
   if (accCount > 0 && accBad / accCount >= 0.1) issues.push({ kind: 'low-accuracy', share: accBad / accCount })
-  const longest = stops.reduce((m, s) => Math.max(m, s.durationS), 0)
-  if (longest >= 3600 && longest >= elapsedS * 0.5) {
-    issues.push({ kind: 'left-running', stopS: longest, elapsedS })
-  }
   if (distanceM < 1000 || (hasTime && movingS < 300)) issues.push({ kind: 'too-short' })
   const sport = ride.device.sport
   if (sport && !/cycl|bik|generic/i.test(sport)) issues.push({ kind: 'not-cycling', sport })
@@ -424,6 +511,8 @@ export function analyze(ride: Ride): Analysis {
     hr: tr.hr,
     moving,
     stops,
+    startWaitS,
+    leftRunning,
     stoppedS,
     shortPausesS,
     gainM,
@@ -431,6 +520,8 @@ export function analyze(ride: Ride): Analysis {
     maxEle,
     climbs,
     fastest,
+    speedSuspect: suspect !== null && (suspect.fast !== null || suspect.glitches !== null),
+    inVehicle,
     heart,
     heartThin,
     issues,
@@ -527,6 +618,81 @@ function flipShortRuns(flags: Uint8Array, dt: Float32Array, value: 0 | 1, minSec
       for (let i = run.from; i <= run.to; i++) flags[i] = value ? 0 : 1
     }
   }
+}
+
+type Suspect = {
+  /** Per point: 1 = set aside, don't read this speed as riding. */
+  mask: Uint8Array
+  /** Reached smoothly, so it really was moving that fast: seconds over the limit, and where it peaked. */
+  fast: { seconds: number; peakIdx: number } | null
+  /** Reached in a jump no bike could make: GPS error. */
+  glitches: { count: number; peakIdx: number } | null
+}
+
+/**
+ * Finds speeds a bike can't produce. Two signs: going faster than TOO_FAST_MS,
+ * or speeding up faster than MAX_ACCEL_MS2. A sudden jump is the GPS; a smooth
+ * run past the limit is real movement, just not on a bike.
+ */
+function findSuspectSpeed(v: Float32Array, t: Float64Array, dt: Float32Array): Suspect {
+  const n = v.length
+  const mask = new Uint8Array(n)
+  const sudden = new Uint8Array(n)
+
+  for (let i = 1; i < n; i++) {
+    if (v[i] <= TOO_FAST_MS || mask[i]) continue
+    let a = i
+    while (a > 1 && v[a - 1] > TOO_FAST_EDGE_MS) a--
+    let b = i
+    while (b < n - 1 && v[b + 1] > TOO_FAST_EDGE_MS) b++
+    for (let k = a; k <= b; k++) mask[k] = 1
+    i = b
+  }
+
+  let j = 0
+  for (let i = 1; i < n; i++) {
+    while (t[i] - t[j] > ACCEL_WINDOW_S) j++
+    const span = t[i] - t[j]
+    if (span < 1 || (v[i] - v[j]) / span <= MAX_ACCEL_MS2) continue
+    // Set the spike aside until the speed is back near where it was (half a minute at most).
+    const base = v[j] + 2
+    for (let k = j + 1; k < n && t[k] - t[j] <= 30 && (k <= i || v[k] > base); k++) {
+      mask[k] = 1
+      sudden[k] = 1
+    }
+  }
+
+  type Run = { overS: number; peakIdx: number; sudden: boolean }
+  const runs: Run[] = []
+  let run: Run | null = null
+  for (let i = 1; i < n; i++) {
+    if (!mask[i]) {
+      run = null
+      continue
+    }
+    if (!run) {
+      run = { overS: 0, peakIdx: i, sudden: false }
+      runs.push(run)
+    }
+    if (v[i] > TOO_FAST_MS && dt[i] <= 30) run.overS += dt[i]
+    if (v[i] > v[run.peakIdx]) run.peakIdx = i
+    if (sudden[i]) run.sudden = true
+  }
+
+  let fast: Suspect['fast'] = null
+  let glitches: Suspect['glitches'] = null
+  for (const r of runs) {
+    if (r.sudden) {
+      if (!glitches) glitches = { count: 0, peakIdx: r.peakIdx }
+      glitches.count++
+      if (v[r.peakIdx] > v[glitches.peakIdx]) glitches.peakIdx = r.peakIdx
+    } else {
+      if (!fast) fast = { seconds: 0, peakIdx: r.peakIdx }
+      fast.seconds += r.overS
+      if (v[r.peakIdx] > v[fast.peakIdx]) fast.peakIdx = r.peakIdx
+    }
+  }
+  return { mask, fast, glitches }
 }
 
 /**

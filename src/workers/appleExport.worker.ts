@@ -1,10 +1,11 @@
 import { BlobReader, TextWriter, ZipReader, configure, type FileEntry } from '@zip.js/zip.js'
+import { isExportXmlPath, isRoutePath, type DroppedFile } from '../lib/dropped'
 
 /**
- * Reads Apple Health's export.zip inside the browser without loading it whole.
- * The zip's index tells us where each file sits, so we pull out single route
- * files on demand, and stream export.xml past once to collect the list of
- * workouts and the heart-rate samples. The file never leaves this device.
+ * Reads an Apple Health export inside the browser without loading it whole:
+ * either export.zip as it comes off the phone, or the folder a Mac unzips it into.
+ * We pull out single route files on demand, and stream export.xml past once to
+ * collect the list of workouts and the heart-rate samples. Nothing leaves this device.
  */
 
 configure({ useWebWorkers: false })
@@ -20,8 +21,10 @@ export type AppleWorkout = {
 
 export type AppleRoute = { name: string; bytes: number }
 
+export type AppleSource = { kind: 'zip'; file: Blob } | { kind: 'folder'; files: DroppedFile[] }
+
 export type ToWorker =
-  | { type: 'open'; file: Blob }
+  | { type: 'open'; source: AppleSource }
   | { type: 'load'; requestId: number; routeName: string; start: number | null; end: number | null }
 
 export type FromWorker =
@@ -34,7 +37,22 @@ export type FromWorker =
 const post = (message: FromWorker, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: unknown, t: Transferable[]): void }).postMessage(message, transfer)
 
-const routes = new Map<string, FileEntry>()
+/** A file inside the export, wherever it lives: a zip entry or a file on disk. */
+type Item = { size: number; text(): Promise<string>; pipeTo(sink: WritableStream<Uint8Array>): Promise<unknown> }
+
+const fromZip = (entry: FileEntry): Item => ({
+  size: entry.uncompressedSize,
+  text: () => entry.getData(new TextWriter()),
+  pipeTo: (sink) => entry.getData(sink),
+})
+
+const fromDisk = (file: File): Item => ({
+  size: file.size,
+  text: () => file.text(),
+  pipeTo: (sink) => file.stream().pipeTo(sink),
+})
+
+const routes = new Map<string, Item>()
 let hrTimes = new Float64Array(1 << 16)
 let hrBpm = new Uint8Array(1 << 16)
 let hrCount = 0
@@ -43,7 +61,7 @@ let hrSorted = true
 self.onmessage = (event: MessageEvent<ToWorker>) => {
   const msg = event.data
   if (msg.type === 'open') {
-    open(msg.file).catch((err) => post({ type: 'error', message: explain(err) }))
+    open(msg.source).catch((err) => post({ type: 'error', message: explain(err) }))
   } else if (msg.type === 'load') {
     load(msg).catch((err) => post({ type: 'error', requestId: msg.requestId, message: explain(err) }))
   }
@@ -55,29 +73,35 @@ function explain(err: unknown): string {
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
-async function open(file: Blob) {
-  const reader = new ZipReader(new BlobReader(file))
-  const entries = await reader.getEntries()
-  let xml: FileEntry | null = null
-  for (const entry of entries) {
-    if (entry.directory) continue
-    const name = entry.filename
-    if (/workout-routes\/[^/]+\.gpx$/i.test(name)) {
-      routes.set(baseName(name), entry)
-    } else if (/\.xml$/i.test(name) && !/cda/i.test(baseName(name))) {
-      // The main file is export.xml in English, but its name follows the phone's language.
-      if (!xml || entry.uncompressedSize > xml.uncompressedSize) xml = entry
+async function open(source: AppleSource) {
+  let xml: Item | null = null
+  const consider = (path: string, item: Item) => {
+    if (isRoutePath(path)) {
+      routes.set(baseName(path), item)
+    } else if (isExportXmlPath(path)) {
+      if (!xml || item.size > xml.size) xml = item
     }
   }
-  if (routes.size === 0 && !xml) {
-    throw new Error("This zip doesn't look like an Apple Health export: no workout routes and no export.xml inside.")
+  if (source.kind === 'zip') {
+    const reader = new ZipReader(new BlobReader(source.file))
+    for (const entry of await reader.getEntries()) {
+      if (!entry.directory) consider(entry.filename, fromZip(entry))
+    }
+  } else {
+    for (const f of source.files) consider(f.path, fromDisk(f.file))
   }
+  if (routes.size === 0 && !xml) {
+    throw new Error(
+      `This ${source.kind === 'zip' ? 'zip' : 'folder'} doesn't look like an Apple Health export: no workout routes and no export.xml inside.`,
+    )
+  }
+  const main = xml as Item | null
   post({
     type: 'listed',
-    routes: [...routes.entries()].map(([name, e]) => ({ name, bytes: e.uncompressedSize })),
-    xmlBytes: xml ? xml.uncompressedSize : 0,
+    routes: [...routes.entries()].map(([name, item]) => ({ name, bytes: item.size })),
+    xmlBytes: main ? main.size : 0,
   })
-  const workouts = xml ? await scan(xml) : []
+  const workouts = main ? await scan(main) : []
   post({ type: 'scanned', workouts, heartSamples: hrCount })
 }
 
@@ -123,11 +147,11 @@ function pushHeart(time: number, bpm: number) {
   hrCount++
 }
 
-async function scan(xml: FileEntry): Promise<AppleWorkout[]> {
+async function scan(xml: Item): Promise<AppleWorkout[]> {
   const workouts: AppleWorkout[] = []
   let current: AppleWorkout | null = null
   const decoder = new TextDecoder('utf-8')
-  const total = xml.uncompressedSize
+  const total = xml.size
   let done = 0
   let lastReport = 0
   let carry = ''
@@ -184,7 +208,7 @@ async function scan(xml: FileEntry): Promise<AppleWorkout[]> {
       }
     },
   })
-  await xml.getData(sink)
+  await xml.pipeTo(sink)
   consume(carry + decoder.decode())
   if (current) workouts.push(current)
 
@@ -220,7 +244,7 @@ function lowerBound(time: number): number {
 async function load(msg: Extract<ToWorker, { type: 'load' }>) {
   const entry = routes.get(msg.routeName)
   if (!entry) throw new Error(`The route file ${msg.routeName} isn't in this export.`)
-  const gpx = await entry.getData(new TextWriter())
+  const gpx = await entry.text()
   let times = new Float64Array(0)
   let bpm = new Uint8Array(0)
   if (hrCount > 0) {

@@ -70,6 +70,9 @@ function summarySentence(a: Analysis, effort: Effort | null, f: Fmt): string {
   if (!a.hasTime) {
     return `A ${f.dist(a.distanceM)} route, ${climbs}. This file has no times, so speed, stops and effort can't be read from it.`
   }
+  if (a.inVehicle) {
+    return `A ${f.dist(a.distanceM)} recording that moves too fast to be all cycling (see Data check): ${climbs}, and ${stopsPhrase(a, f)}.`
+  }
   const length = a.movingS < 40 * 60 ? 'short' : a.movingS < 120 * 60 ? 'medium-length' : 'long'
   const pace = effort ? EFFORT_WORD[effort.dominant] : paceWord(a)
   const article = /^[aeiou]/.test(length) ? 'An' : 'A'
@@ -104,12 +107,22 @@ function climbPhrase(a: Analysis, f: Fmt): string {
 
 function stopsPhrase(a: Analysis, f: Fmt): string {
   const s = a.stops
-  if (s.length === 0) return 'you never really stopped'
+  if (a.leftRunning) {
+    return `the recording was left running for ${duration(a.leftRunning.durationS)} at ${f.marker} ${f.at(a.leftRunning.atM, a.distanceM)}`
+  }
+  if (s.length === 0) return a.startWaitS > 0 ? 'no stops once you got going' : 'you never really stopped'
   if (s.length === 1) return `one ${duration(s[0].durationS)} stop at ${f.marker} ${f.at(s[0].atM, a.distanceM)}`
   if (stopsOnHighGround(a)) return 'your stops all came on the high ground'
   const span = stopSpan(a)
-  if (span) return `your stops all came between ${f.marker} ${f.at(span[0], a.distanceM)} and ${f.at(span[1], a.distanceM)}`
+  if (span) return `your stops all came ${between(span, a, f)}`
   return `${countWord(s.length)} stops along the way`
+}
+
+/** "between km 19 and 39", or "around km 10" when both ends round to the same marker. */
+function between(span: [number, number], a: Analysis, f: Fmt): string {
+  const from = f.at(span[0], a.distanceM)
+  const to = f.at(span[1], a.distanceM)
+  return from === to ? `around ${f.marker} ${from}` : `between ${f.marker} ${from} and ${to}`
 }
 
 function stopsOnHighGround(a: Analysis): boolean {
@@ -275,37 +288,59 @@ function stopsRow(a: Analysis, f: Fmt): Row {
   const s = a.stops
   const at = (m: number) => `${f.marker} ${f.at(m, a.distanceM)}`
   const pauses = a.shortPausesS >= 60 ? ` Shorter pauses added ${durationWords(a.shortPausesS)}.` : ''
+  // Waiting at the start is said once, on its own, and kept out of the stop count.
+  let wait = a.startWaitS > 0 ? `You waited ${durationWords(a.startWaitS)} at the start before getting going; that isn't counted as a stop. ` : ''
+  if (a.leftRunning) {
+    wait += `The recording sat still for ${durationWords(a.leftRunning.durationS)} at ${at(a.leftRunning.atM)}. That is most of the file, so I read it as a recording left running, not a stop. `
+  }
   if (s.length === 0) {
-    return {
-      key: 'stops',
-      label,
-      text: a.shortPausesS >= 60
+    const rest =
+      a.shortPausesS >= 60
         ? `No real stops, only short pauses: ${durationWords(a.shortPausesS)} in all.`
-        : 'No stops. You kept moving the whole way.',
-    }
+        : wait
+          ? a.leftRunning
+            ? 'Apart from that, no stops.'
+            : 'After that, no stops.'
+          : 'No stops. You kept moving the whole way.'
+    return { key: 'stops', label, text: wait + rest }
   }
   if (s.length === 1) {
-    return { key: 'stops', label, text: `1 stop: ${durationWords(a.stoppedS)} at ${at(s[0].atM)}.${pauses}` }
+    return { key: 'stops', label, text: `${wait}1 stop: ${durationWords(a.stoppedS)} at ${at(s[0].atM)}.${pauses}` }
   }
   const span = stopSpan(a)
   const longest = s.reduce((m, x) => (x.durationS > m.durationS ? x : m))
   let text = `${s.length} stops, ${durationWords(a.stoppedS)} in total`
-  text += span ? `, all between ${at(span[0])} and ${f.at(span[1], a.distanceM)}.` : '.'
+  text += span ? `, all ${between(span, a, f)}.` : '.'
   if (longest.durationS >= 300 && longest.durationS >= a.stoppedS * 0.4) {
     text += ` The longest was ${durationWords(longest.durationS)} at ${at(longest.atM)}.`
   }
-  return { key: 'stops', label, text: text + pauses }
+  return { key: 'stops', label, text: wait + text + pauses }
 }
 
 function fastestRow(a: Analysis, f: Fmt): Row {
   const label = 'Fastest'
-  if (!a.fastest) return { key: 'fastest', label, text: "No times in this file, so I can't see speed.", warn: true }
-  const where = { down: ', on the way down', up: ', going uphill', flat: ', on the flat', unknown: '' }[a.fastest.slope]
-  return {
-    key: 'fastest',
-    label,
-    text: `${f.speed(a.fastest.ms)} at ${f.marker} ${f.at(a.fastest.atM, a.distanceM)}${where}.`,
+  if (!a.hasTime) return { key: 'fastest', label, text: "No times in this file, so I can't see speed.", warn: true }
+  if (a.inVehicle) {
+    return {
+      key: 'fastest',
+      label,
+      warn: true,
+      text: "Not named. This recording moves too fast for a bike (see Data check), so I can't tell which speeds were yours.",
+    }
   }
+  if (!a.fastest) {
+    return {
+      key: 'fastest',
+      label,
+      warn: true,
+      text: a.speedSuspect ? "None of the speeds in this file look like riding, so I can't name a fastest point." : "This recording never really gets moving, so there's no fastest point.",
+    }
+  }
+  const where = { down: ', on the way down', up: ', going uphill', flat: ', on the flat', unknown: '' }[a.fastest.slope]
+  const text = `${f.speed(a.fastest.ms)} at ${f.marker} ${f.at(a.fastest.atM, a.distanceM)}${where}.`
+  return a.speedSuspect
+    ? { key: 'fastest', label, text, note: 'The speeds flagged under Data check are left out of this.' }
+    : { key: 'fastest', label, text }
 }
 
 // ---- am I improving? -------------------------------------------------------
@@ -365,6 +400,12 @@ function compareRow(cur: Subject, prev: Subject | null, f: Fmt): Row {
     (Math.abs(dDist) <= b.distanceM * 0.3 &&
       (!a.hasEle || !b.hasEle || Math.abs(perKm(a) - perKm(b)) <= Math.max(3, perKm(b) * 0.3)))
 
+  // A recording that was partly in a car says nothing about the rider.
+  if (a.inVehicle || b.inVehicle) {
+    text += " One of these recordings moves too fast for a bike (see its Data check), so I won't read anything into the difference."
+    return { key: 'compare', label, text }
+  }
+
   if (a.heart && b.heart) {
     const dHr = Math.round(a.heart.avg) - Math.round(b.heart.avg)
     const hrMoved = Math.abs(dHr) >= 3
@@ -399,15 +440,23 @@ function compareRow(cur: Subject, prev: Subject | null, f: Fmt): Row {
 
 function checkRow(a: Analysis, f: Fmt): Row {
   const label = 'Data check'
-  const lines = a.issues.filter((i) => i.kind !== 'no-time').map((i) => issueSentence(i, f))
+  const lines = a.issues.filter((i) => i.kind !== 'no-time').map((i) => issueSentence(i, f, a.distanceM))
   if (lines.length === 0) {
     return { key: 'check', label, text: a.hasTime ? 'Nothing in this file looked wrong.' : 'This file is a route without times.' }
   }
   return { key: 'check', label, text: lines.join(' '), warn: true, badge: { text: 'Check this', tone: 'warn' } }
 }
 
-function issueSentence(issue: Issue, f: Fmt): string {
+function issueSentence(issue: Issue, f: Fmt, totalM: number): string {
   switch (issue.kind) {
+    case 'too-fast': {
+      const what = `this recording moves at more than ${f.speed(issue.limitMs)}, up to ${f.speed(issue.peakMs)} around ${f.marker} ${f.at(issue.atM, totalM)}`
+      return issue.vehicle
+        ? `For about ${durationWords(issue.seconds)} ${what}. That is too fast for a bike, so part of it was probably in a car, bus or train. I didn't name a Fastest, and the distance, time and average speed still include that stretch.`
+        : `For about ${durationWords(issue.seconds)} ${what}. That is faster than a bike normally goes, so I left it out of Fastest.`
+    }
+    case 'speed-glitch':
+      return `The speed jumps ${issue.count === 1 ? 'once' : issue.count === 2 ? 'twice' : `${issue.count} times`} in a way a bike can't (up to ${f.speed(issue.peakMs)}, around ${f.marker} ${f.at(issue.atM, totalM)}). That looks like GPS error, so I left ${issue.count === 1 ? 'it' : 'those moments'} out of Fastest.`
     case 'gps-jumps':
       return `The GPS jumped ${issue.count === 1 ? 'once' : issue.count === 2 ? 'twice' : `${issue.count} times`}, which would have added ${f.dist(issue.meters)}. I left ${issue.count === 1 ? 'it' : 'those'} out.`
     case 'drift':
@@ -417,7 +466,13 @@ function issueSentence(issue: Issue, f: Fmt): string {
     case 'low-accuracy':
       return `The GPS signal was weak for about ${Math.round(issue.share * 100)}% of the ride, so distance and speed are rougher than usual.`
     case 'left-running':
-      return `One stop lasted ${duration(issue.stopS)} of the ${duration(issue.elapsedS)} recording. It looks like the recording was left running.`
+      return `The recording sat in one place for ${duration(issue.stopS)} of its ${duration(issue.elapsedS)}, at ${f.marker} ${f.at(issue.atM, totalM)}. It looks like it was left running, so I didn't count that as a stop.`
+    case 'fast-average':
+      return `This recording averages ${f.speed(issue.avgMs)} over ${durationWords(issue.movingS)} of moving. That is faster than a bike is normally ridden (I draw the line at ${f.speed(issue.limitMs)}), so it may have been a motor vehicle or an e-bike. I didn't name a Fastest or read anything into its speed.`
+    case 'ele-dropout':
+      return issue.whole
+        ? 'The file gives the elevation as exactly 0 m nearly all the way. That is the altimeter not reporting, not sea level, so I treated elevation as missing.'
+        : `For ${issue.atStart ? 'the first ' : ''}${durationWords(issue.seconds)} the file gives the elevation as exactly 0 m. That is the altimeter not reporting, not sea level, so I carried the nearest real reading across it. Any climbing in that stretch isn't counted.`
     case 'hr-gaps':
       return `Heart rate is missing for about ${Math.round((1 - issue.coverage) * 100)}% of the ride, so effort is based on the rest.`
     case 'too-short':

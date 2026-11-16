@@ -1,9 +1,17 @@
-import type { AppleRoute, AppleWorkout, FromWorker, ToWorker } from '../workers/appleExport.worker'
+import type { AppleRoute, AppleSource, AppleWorkout, FromWorker, ToWorker } from '../workers/appleExport.worker'
+import type { DroppedFile } from './dropped'
 import { makeRide, mergeHeartRate } from './importRide'
 import { parseGpx } from './parseGpx'
 import type { Ride } from './types'
 
 export type { AppleRoute, AppleWorkout }
+
+/** What the rider handed over: the zip off the phone, or the folder it was unzipped into. */
+export type AppleInput = { kind: 'zip'; file: File } | { kind: 'folder'; name: string; files: DroppedFile[] }
+
+export const appleInputName = (input: AppleInput) => (input.kind === 'zip' ? input.file.name : input.name)
+export const appleInputBytes = (input: AppleInput) =>
+  input.kind === 'zip' ? input.file.size : input.files.reduce((sum, f) => sum + f.file.size, 0)
 
 export type AppleEvent =
   | { type: 'listed'; routes: AppleRoute[]; xmlBytes: number }
@@ -30,7 +38,7 @@ export class AppleExport {
   private nextId = 1
   private pending = new Map<number, { resolve: (r: Ride) => void; reject: (e: Error) => void; choice: AppleChoice }>()
 
-  constructor(file: File, onEvent: (event: AppleEvent) => void) {
+  constructor(input: AppleInput, onEvent: (event: AppleEvent) => void) {
     this.worker = new Worker(new URL('../workers/appleExport.worker.ts', import.meta.url), { type: 'module' })
     this.worker.onmessage = (event: MessageEvent<FromWorker>) => {
       const msg = event.data
@@ -58,7 +66,8 @@ export class AppleExport {
       }
     }
     this.worker.onerror = (event) => onEvent({ type: 'error', message: event.message || 'The export could not be read.' })
-    this.send({ type: 'open', file })
+    const source: AppleSource = input.kind === 'zip' ? { kind: 'zip', file: input.file } : { kind: 'folder', files: input.files }
+    this.send({ type: 'open', source })
   }
 
   private send(message: ToWorker) {

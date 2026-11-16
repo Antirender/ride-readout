@@ -13,10 +13,10 @@ A Sheridan Interaction Design portfolio project (Portfolio 1, Project 3) by Yiya
 | Summary | One sentence: length, effort or pace, climbs, stops | All of the below |
 | Effort | Time in the American Heart Association's moderate (50–70% of max heart rate) and vigorous (70–85%) ranges | Heart rate in the file, and the rider's age (max = 220 − age) or their own max |
 | Where it got hard | The climbs, the speed held on them, and the stretch with the highest heart rate | Elevation, speed, heart rate |
-| Stops | Stops of 90 seconds or more, and the shorter pauses in total | Speed |
-| Fastest | Top speed, where, and whether it was downhill | Speed, elevation |
+| Stops | Stops of 90 seconds or more, and the shorter pauses in total. Waiting at the start before getting going is said separately and not counted | Speed |
+| Fastest | Top speed, where, and whether it was downhill. Speeds flagged by the data check are left out | Speed, elevation |
 | Vs last ride | Distance, speed and heart rate against the ride before; says "same route" when it is | The rides already added |
-| Data check | GPS jumps, drift while stopped, a device distance that disagrees with the track, a recording left running, gaps in heart rate | The file itself |
+| Data check | GPS jumps, speed that jumps faster than a bike can accelerate, stretches or whole recordings too fast for a bike (a car, bus or train), drift while stopped, a device distance that disagrees with the track, a recording left running, elevation written as 0 m, gaps in heart rate | The file itself |
 
 Two rules run through all of it:
 
@@ -26,7 +26,7 @@ Two rules run through all of it:
 ## Getting a ride in
 
 - **HealthFit `.FIT`** (best from Apple Watch): one ride at a time, heart rate included.
-- **Apple Health `export.zip`**: read in place in the browser, even at 1 GB+. The zip's index is used to pull out single route files, and `export.xml` is streamed past once in a Web Worker to list workouts and collect heart rate. Nothing is loaded whole and nothing is uploaded.
+- **Apple Health `export.zip`**, or the `apple_health_export` folder a Mac leaves when Safari unzips it: read in place in the browser, even at 1 GB+. The zip's index is used to pull out single route files, and `export.xml` is streamed past once in a Web Worker to list workouts and collect heart rate. Nothing is loaded whole and nothing is uploaded.
 - **Any single `.FIT` or `.GPX`**: Garmin, Wahoo, Strava exports, bike computers.
 - No file handy? The app ships two made-up sample rides.
 
@@ -54,7 +54,8 @@ Needs Node 20.19 or newer.
 ```
 src/lib/parseFit.ts        .FIT in (Garmin's FIT SDK), loaded only when a .FIT arrives
 src/lib/parseGpx.ts        .GPX in, no DOM needed
-src/workers/appleExport.worker.ts   Apple Health export.zip, streamed in a worker
+src/workers/appleExport.worker.ts   Apple Health export (zip or unzipped folder), streamed in a worker
+src/lib/dropped.ts         what was dropped: ride files, an export zip, or an export folder
 src/lib/analyze.ts         measured facts: distance, stops, climbs, effort ranges, data problems
 src/lib/readout.ts         the wording rules: facts in, sentences out
 src/lib/store.ts           IndexedDB
@@ -62,7 +63,7 @@ src/components/            readout card, charts, route drawing, add-ride flow, s
 tests/                     unit tests for the rules
 ```
 
-The thresholds the team can argue with (what counts as a stop, a climb, a GPS jump) are constants at the top of `src/lib/analyze.ts`.
+The thresholds the team can argue with (what counts as a stop, a climb, a GPS jump, too fast for a bike, a recording left running) are constants at the top of `src/lib/analyze.ts`.
 
 ## Deploy
 

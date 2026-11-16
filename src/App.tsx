@@ -6,6 +6,8 @@ import { RideCharts } from './components/RideCharts'
 import { RouteSketch } from './components/RouteSketch'
 import { SettingsDialog } from './components/SettingsDialog'
 import { analyze, type Analysis } from './lib/analyze'
+import type { AppleInput } from './lib/appleExport'
+import { readDrop, sortDrop, type DroppedFile } from './lib/dropped'
 import { duration, makeFmt, shortDate } from './lib/format'
 import { readRideFile } from './lib/importRide'
 import { buildReadout, maxHeartRate, readoutText } from './lib/readout'
@@ -19,13 +21,12 @@ const RIDER_FORM = 'https://forms.gle/DE4X8HrKSnH53n3Y7'
 type Notice = { id: number; tone: 'warn' | 'ok'; text: string }
 
 const byNewest = (a: Ride, b: Ride) => (b.startTime ?? b.addedAt) - (a.startTime ?? a.addedAt)
-const isZip = (file: File) => /\.zip$/i.test(file.name) || file.type === 'application/zip'
 
 export default function App() {
   const [rides, setRides] = useState<Ride[] | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
-  const [appleFile, setAppleFile] = useState<File | null>(null)
+  const [appleSource, setAppleSource] = useState<AppleInput | null>(null)
   const [busy, setBusy] = useState(false)
   const [settings, setSettings] = useState<Settings>(loadSettings)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -63,9 +64,11 @@ export default function App() {
   }, [])
 
   const addFiles = useCallback(
-    async (files: File[]) => {
-      const zips = files.filter(isZip)
-      const single = files.filter((f) => !isZip(f))
+    async (dropped: DroppedFile[]) => {
+      // A new attempt starts clean: complaints about the last one no longer apply.
+      setNotices([])
+      const { apple, zips, rides: single, problems } = sortDrop(dropped)
+      problems.forEach((p) => notify('warn', p))
       setBusy(true)
       const added: Ride[] = []
       for (const file of single) {
@@ -77,10 +80,14 @@ export default function App() {
       }
       await keepRides(added)
       setBusy(false)
-      if (zips.length > 0) {
-        setAppleFile(zips[0])
+      const exports: AppleInput[] = [
+        ...(apple ? [{ kind: 'folder' as const, name: apple.name, files: apple.files }] : []),
+        ...zips.map((file) => ({ kind: 'zip' as const, file })),
+      ]
+      if (exports.length > 0) {
+        setAppleSource(exports[0])
         setAdding(true)
-        if (zips.length > 1) notify('warn', 'One Apple Health export at a time: I opened the first zip.')
+        if (exports.length > 1) notify('warn', 'One Apple Health export at a time: I opened the first one.')
       } else if (added.length > 0) {
         setAdding(false)
       }
@@ -129,8 +136,8 @@ export default function App() {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
-        const files = [...e.dataTransfer.files]
-        if (files.length) addFiles(files)
+        // Folders have to be read out of the event straight away, so no await before this.
+        readDrop(e.dataTransfer).then(addFiles)
       }}
     >
       <header className="top">
@@ -140,7 +147,7 @@ export default function App() {
           onClick={(e) => {
             e.preventDefault()
             setAdding(false)
-            setAppleFile(null)
+            setAppleSource(null)
           }}
         >
           <Mark />
@@ -162,7 +169,7 @@ export default function App() {
               className="btn primary add-btn"
               onClick={() => {
                 setAdding(true)
-                setAppleFile(null)
+                setAppleSource(null)
               }}
             >
               + Add a ride
@@ -180,7 +187,7 @@ export default function App() {
                       onClick={() => {
                         setSelectedId(ride.id)
                         setAdding(false)
-                        setAppleFile(null)
+                        setAppleSource(null)
                         setHover(null)
                       }}
                     >
@@ -210,26 +217,28 @@ export default function App() {
 
           {rides === null && <p className="quiet">Opening your rides…</p>}
 
-          {showAdd && appleFile && (
+          {showAdd && appleSource && (
             <AppleImport
-              file={appleFile}
+              source={appleSource}
               units={settings.units}
-              onCancel={() => setAppleFile(null)}
+              onCancel={() => setAppleSource(null)}
               onRides={async (list, problems) => {
+                setNotices([])
                 problems.forEach((p) => notify('warn', p))
                 await keepRides(list)
-                setAppleFile(null)
+                setAppleSource(null)
                 if (list.length > 0) setAdding(false)
               }}
             />
           )}
 
-          {showAdd && !appleFile && (
+          {showAdd && !appleSource && (
             <AddRide
               busy={busy}
               hasRides={(rides?.length ?? 0) > 0}
               onFiles={addFiles}
               onSample={async () => {
+                setNotices([])
                 await keepRides(sampleRides())
                 setAdding(false)
               }}

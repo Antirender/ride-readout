@@ -768,6 +768,27 @@ textarea {
   letter-spacing: -0.01em;
 }
 
+.drop-alt {
+  margin-top: 14px;
+}
+
+/* A button that reads as a link, for the quieter second way in. */
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--violet);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .drop-actions {
   margin-top: 12px;
   display: flex;
