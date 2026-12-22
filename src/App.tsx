@@ -10,9 +10,9 @@ import type { AppleInput } from './lib/appleExport'
 import { readDrop, sortDrop, type DroppedFile } from './lib/dropped'
 import { duration, makeFmt, shortDate } from './lib/format'
 import { readRideFile } from './lib/importRide'
-import { buildReadout, maxHeartRate, readoutText } from './lib/readout'
+import { buildReadout, defaultComparison, maxHeartRate, readoutText } from './lib/readout'
 import { sampleRides } from './lib/sample'
-import { loadSettings, saveSettings } from './lib/settings'
+import { loadComparisons, loadSettings, saveComparisons, saveSettings } from './lib/settings'
 import { deleteAllRides, deleteRide, isPersistent, loadRides, saveRide } from './lib/store'
 import type { Ride, Settings } from './lib/types'
 
@@ -21,6 +21,9 @@ const RIDER_FORM = 'https://forms.gle/DE4X8HrKSnH53n3Y7'
 type Notice = { id: number; tone: 'warn' | 'ok'; text: string }
 
 const byNewest = (a: Ride, b: Ride) => (b.startTime ?? b.addedAt) - (a.startTime ?? a.addedAt)
+const isSample = (r: Ride) => r.source === 'sample'
+/** The rider's own rides first, newest at the top; made-up samples after them. */
+const inListOrder = (a: Ride, b: Ride) => Number(isSample(a)) - Number(isSample(b)) || byNewest(a, b)
 
 export default function App() {
   const [rides, setRides] = useState<Ride[] | null>(null)
@@ -32,12 +35,13 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [notices, setNotices] = useState<Notice[]>([])
   const [hover, setHover] = useState<number | null>(null)
-  const [compareWith, setCompareWith] = useState<Record<string, string | null>>({})
+  const [compareWith, setCompareWith] = useState<Record<string, string>>(loadComparisons)
+  const railRef = useRef<HTMLElement>(null)
   const noticeId = useRef(0)
 
   useEffect(() => {
     loadRides().then((stored) => {
-      const sorted = stored.sort(byNewest)
+      const sorted = stored.sort(inListOrder)
       setRides(sorted)
       setSelectedId(sorted[0]?.id ?? null)
     })
@@ -57,7 +61,7 @@ export default function App() {
     await Promise.all(incoming.map(saveRide))
     setRides((current) => {
       const ids = new Set(incoming.map((r) => r.id))
-      return [...(current ?? []).filter((r) => !ids.has(r.id)), ...incoming].sort(byNewest)
+      return [...(current ?? []).filter((r) => !ids.has(r.id)), ...incoming].sort(inListOrder)
     })
     setSelectedId([...incoming].sort(byNewest)[0].id)
     setHover(null)
@@ -105,14 +109,34 @@ export default function App() {
   const analysis = current ? analyses.get(current.id)! : null
   const fmt = useMemo(() => makeFmt(settings.units), [settings.units])
 
-  // "Last ride" means the most recent ride before this one, unless the rider picks another.
+  // "Last ride" means the latest earlier ride like this one, unless the rider picks another.
   const previous = useMemo(() => {
-    if (!current || !rides) return null
+    if (!current || !rides || !analysis) return null
     const chosen = compareWith[current.id]
-    if (chosen) return rides.find((r) => r.id === chosen) ?? null
-    if (current.startTime === null) return null
-    return rides.filter((r) => r.startTime !== null && r.startTime < current.startTime!).sort(byNewest)[0] ?? null
-  }, [current, rides, compareWith])
+    const picked = chosen ? rides.find((r) => r.id === chosen) : undefined
+    if (picked) return picked
+    const earlier = rides.map((ride) => ({ ride, analysis: analyses.get(ride.id)! }))
+    return defaultComparison({ ride: current, analysis }, earlier)?.ride ?? null
+  }, [current, analysis, rides, analyses, compareWith])
+
+  const chooseComparison = (rideId: string, otherId: string | null) => {
+    setCompareWith((map) => {
+      const next = { ...map }
+      if (otherId) next[rideId] = otherId
+      else delete next[rideId]
+      saveComparisons(next)
+      return next
+    })
+  }
+
+  // On a phone the ride list is a sideways strip: keep the open ride in view.
+  useEffect(() => {
+    const rail = railRef.current
+    const item = rail?.querySelector<HTMLElement>('.ride-item.active')
+    if (!rail || !item || rail.scrollWidth <= rail.clientWidth) return
+    const left = item.offsetLeft - rail.offsetLeft
+    rail.scrollTo({ left: Math.max(0, left - (rail.clientWidth - item.offsetWidth) / 2), behavior: 'smooth' })
+  }, [selectedId, rides])
 
   const readout = useMemo(() => {
     if (!current || !analysis) return null
@@ -122,6 +146,16 @@ export default function App() {
 
   const showAdd = adding || (rides !== null && rides.length === 0)
   const max = maxHeartRate(settings)
+
+  const realRides = (rides ?? []).filter((r) => !isSample(r))
+  const sampleList = (rides ?? []).filter(isSample)
+
+  const removeSamples = async () => {
+    await Promise.all(sampleList.map((r) => deleteRide(r.id)))
+    const rest = (rides ?? []).filter((r) => !isSample(r))
+    setRides(rest)
+    if (current && isSample(current)) setSelectedId(rest[0]?.id ?? null)
+  }
 
   const removeRide = async (ride: Ride) => {
     await deleteRide(ride.id)
@@ -163,7 +197,7 @@ export default function App() {
 
       <div className="shell">
         {rides && rides.length > 0 && (
-          <nav className="rail" aria-label="Your rides">
+          <nav className="rail" aria-label="Your rides" ref={railRef}>
             <button
               type="button"
               className="btn primary add-btn"
@@ -174,34 +208,49 @@ export default function App() {
             >
               + Add a ride
             </button>
-            <ul>
-              {rides.map((ride) => {
-                const a = analyses.get(ride.id)!
-                const active = !showAdd && ride.id === selectedId
-                return (
-                  <li key={ride.id}>
-                    <button
-                      type="button"
-                      className={active ? 'ride-item active' : 'ride-item'}
-                      aria-current={active ? 'true' : undefined}
-                      onClick={() => {
-                        setSelectedId(ride.id)
-                        setAdding(false)
-                        setAppleSource(null)
-                        setHover(null)
-                      }}
-                    >
-                      <span className="ride-date">{shortDate(ride.startTime)}</span>
-                      <span className="ride-meta">
-                        {fmt.dist(a.distanceM)}
-                        {a.hasTime && ` · ${duration(a.movingS)}`}
-                        {ride.source === 'sample' && ' · sample'}
-                      </span>
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
+            {[realRides, sampleList].map(
+              (list, group) =>
+                list.length > 0 && (
+                  <div className={group ? 'rail-group samples' : 'rail-group'} key={group}>
+                    {group === 1 && (
+                      <p className="rail-head">
+                        <span>Sample rides</span>
+                        <button type="button" className="link" onClick={removeSamples}>
+                          Remove
+                        </button>
+                      </p>
+                    )}
+                    <ul>
+                      {list.map((ride) => {
+                        const a = analyses.get(ride.id)!
+                        const active = !showAdd && ride.id === selectedId
+                        return (
+                          <li key={ride.id}>
+                            <button
+                              type="button"
+                              className={active ? 'ride-item active' : 'ride-item'}
+                              aria-current={active ? 'true' : undefined}
+                              onClick={() => {
+                                setSelectedId(ride.id)
+                                setAdding(false)
+                                setAppleSource(null)
+                                setHover(null)
+                              }}
+                            >
+                              <span className="ride-date">{shortDate(ride.startTime)}</span>
+                              <span className="ride-meta">
+                                {fmt.dist(a.distanceM)}
+                                {a.hasTime && ` · ${duration(a.movingS)}`}
+                                {isSample(ride) && ' · made up'}
+                              </span>
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </div>
+                ),
+            )}
           </nav>
         )}
 
@@ -262,9 +311,9 @@ export default function App() {
                 readout={readout}
                 settings={settings}
                 onSettings={updateSettings}
-                others={(rides ?? []).filter((r) => r.id !== current.id)}
+                others={(rides ?? []).filter((r) => r.id !== current.id && isSample(r) === isSample(current))}
                 compareId={compareWith[current.id] ?? null}
-                onCompare={(id) => setCompareWith((m) => ({ ...m, [current.id]: id }))}
+                onCompare={(id) => chooseComparison(current.id, id)}
               />
               <RideCharts analysis={analysis} fmt={fmt} maxHr={max?.bpm ?? null} hover={hover} onHover={setHover} />
               <RouteSketch track={current.track} analysis={analysis} fmt={fmt} trimEnds={settings.trimEnds} hover={hover} />
@@ -397,9 +446,9 @@ function RideView({ ride, text, onNote, onDelete, children }: RideViewProps) {
 function Mark() {
   return (
     <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="7" fill="#111114" />
-      <path d="M4 23 L11 13 L15 18 L21 9 L28 23 Z" fill="#dba28b" />
-      <rect x="19.6" y="5" width="2.4" height="19" rx="1.2" fill="#6f61ff" />
+      <rect width="32" height="32" rx="7" fill="#6f323c" />
+      <path d="M4 23 L11 13 L15 18 L21 9 L28 23 Z" fill="#f1aab5" />
+      <rect x="19.6" y="5" width="2.4" height="19" rx="1.2" fill="#f7ece6" />
     </svg>
   )
 }

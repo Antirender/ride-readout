@@ -21,6 +21,27 @@ export function loadSettings(): Settings {
   }
 }
 
+const COMPARE_KEY = 'ride-readout:compare'
+
+/** Which ride the rider chose to compare each ride with, by ride id. */
+export function loadComparisons(): Record<string, string> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COMPARE_KEY) ?? '{}') as unknown
+    if (!saved || typeof saved !== 'object') return {}
+    return Object.fromEntries(Object.entries(saved).filter(([, v]) => typeof v === 'string')) as Record<string, string>
+  } catch {
+    return {}
+  }
+}
+
+export function saveComparisons(map: Record<string, string>) {
+  try {
+    localStorage.setItem(COMPARE_KEY, JSON.stringify(map))
+  } catch {
+    // Not stored: the choice lasts for this visit only.
+  }
+}
+
 export function saveSettings(settings: Settings) {
   try {
     localStorage.setItem(KEY, JSON.stringify(settings))

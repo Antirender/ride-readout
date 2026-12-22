@@ -130,6 +130,32 @@ export function RideCharts({ analysis: a, fmt, maxHr, hover, onHover }: Props) {
   }
   const visibleCuts = cuts.filter((c) => c.bpm > hrLo + 4 && c.bpm < hrHi - 2)
 
+  // Each range label goes where the heart-rate line is furthest from it: tried along
+  // its dotted line, just above and just below, preferring the two ends when it's close.
+  const labelAt = (bpm: number, text: string) => {
+    const w = text.length * 6.4 + 8
+    const y = yHr(bpm)
+    let best = { x: PAD.left + 4, y: y - 4, anchor: 'start' as 'start' | 'middle' | 'end', score: -Infinity }
+    const slots = 8
+    for (let k = 0; k <= slots; k++) {
+      const x0 = PAD.left + ((plotW - w) * k) / slots
+      const b0 = Math.max(0, Math.floor(((x0 - PAD.left) / plotW) * bins))
+      const b1 = Math.min(bins - 1, Math.ceil(((x0 + w - PAD.left) / plotW) * bins))
+      for (const ty of [y - 4, y + 13]) {
+        if (ty - 10 < 0 || ty > hrH - 2) continue
+        let gap = Infinity
+        for (let b = b0; b <= b1 && hrBins; b++) gap = Math.min(gap, Math.abs(yHr(hrBins[b]) - (ty - 4)))
+        const score = Math.min(gap, 14) + (k === 0 || k === slots ? 1 : 0)
+        if (score > best.score) {
+          const anchor = k === 0 ? 'start' : k === slots ? 'end' : 'middle'
+          const x = k === 0 ? PAD.left + 4 : k === slots ? PAD.left + plotW - 4 : x0 + w / 2
+          best = { x, y: ty, anchor, score }
+        }
+      }
+    }
+    return best
+  }
+
   const tip =
     hover !== null
       ? [
@@ -149,7 +175,7 @@ export function RideCharts({ analysis: a, fmt, maxHr, hover, onHover }: Props) {
             <span>Elevation</span>
             {a.climbs.length > 0 && (
               <span>
-                <i className="key climb" /> Climbs in orange
+                <i className="key climb" /> Climbs shaded
               </span>
             )}
             {a.stops.length > 0 && (
@@ -159,7 +185,7 @@ export function RideCharts({ analysis: a, fmt, maxHr, hover, onHover }: Props) {
             )}
             {a.fastest && (
               <span>
-                <i className="key fast" /> Violet line = fastest
+                <i className="key fast" /> Line = fastest point
               </span>
             )}
             <span className="range">
@@ -173,7 +199,8 @@ export function RideCharts({ analysis: a, fmt, maxHr, hover, onHover }: Props) {
             role="img"
             aria-label={`Elevation along the ride, from ${fmt.ele(a.minEle)} to ${fmt.ele(a.maxEle)}`}
             onPointerMove={onMove}
-            onPointerLeave={() => onHover(null)}
+            onPointerDown={onMove}
+            onPointerLeave={(e) => e.pointerType === 'mouse' && onHover(null)}
           >
             <defs>
               <clipPath id="climb-clip">
@@ -221,7 +248,8 @@ export function RideCharts({ analysis: a, fmt, maxHr, hover, onHover }: Props) {
             role="img"
             aria-label={`Heart rate along the ride, average ${Math.round(a.heart.avg)} beats per minute`}
             onPointerMove={onMove}
-            onPointerLeave={() => onHover(null)}
+            onPointerDown={onMove}
+            onPointerLeave={(e) => e.pointerType === 'mouse' && onHover(null)}
           >
             {a.heart.hardest && (
               <rect
@@ -233,15 +261,20 @@ export function RideCharts({ analysis: a, fmt, maxHr, hover, onHover }: Props) {
               />
             )}
             {visibleCuts.map((c) => (
-              <g key={c.bpm}>
-                <line x1={PAD.left} x2={PAD.left + plotW} y1={yHr(c.bpm)} y2={yHr(c.bpm)} className="grid" />
-                <text x={PAD.left + plotW - 4} y={yHr(c.bpm) - 4} className="grid-label" textAnchor="end">
-                  {c.name} {c.bpm} bpm
-                </text>
-              </g>
+              <line key={c.bpm} x1={PAD.left} x2={PAD.left + plotW} y1={yHr(c.bpm)} y2={yHr(c.bpm)} className="grid" />
             ))}
             <line x1={PAD.left} x2={PAD.left + plotW} y1={hrH} y2={hrH} className="base" />
             <path d={hrPath} className="hr-line" />
+            {/* Drawn after the line, with a white halo, so the line never runs through the words. */}
+            {visibleCuts.map((c) => {
+              const text = width < 520 ? `${c.name.replace(' from', '')} ${c.bpm}` : `${c.name} ${c.bpm} bpm`
+              const at = labelAt(c.bpm, text)
+              return (
+                <text key={c.bpm} x={at.x} y={at.y} className="grid-label" textAnchor={at.anchor}>
+                  {text}
+                </text>
+              )
+            })}
             {hoverX !== null && <line x1={hoverX} x2={hoverX} y1={0} y2={hrH} className="cross" />}
             {hoverX !== null && hover !== null && Number.isFinite(a.hr[hover]) && (
               <circle cx={hoverX} cy={yHr(a.hr[hover])} r={4} className="dot" />
@@ -252,7 +285,7 @@ export function RideCharts({ analysis: a, fmt, maxHr, hover, onHover }: Props) {
       )}
 
       <p className="tip" aria-live="off">
-        {tip ? tip.join('  ·  ') : 'Move or drag along a chart to read any point of the ride.'}
+        {tip ? tip.join('  ·  ') : 'Move along a chart, or tap it, to read any point of the ride.'}
       </p>
     </section>
   )

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import { analyze } from '../src/lib/analyze'
 import { sortDrop, type DroppedFile } from '../src/lib/dropped'
 import { parseGpx } from '../src/lib/parseGpx'
-import { buildReadout } from '../src/lib/readout'
+import { buildReadout, defaultComparison } from '../src/lib/readout'
 import type { Ride, Settings } from '../src/lib/types'
 
 const settings: Settings = { units: 'km', age: 29, maxHr: null, trimEnds: true }
@@ -145,5 +145,36 @@ describe('what was dropped', () => {
 
   test('a folder with nothing readable says so', () => {
     expect(sortDrop([f('photos/readme.xml')]).problems[0]).toContain("couldn't find a ride")
+  })
+})
+
+describe('which ride to compare with', () => {
+  const at = (r: Ride, daysAgo: number, id: string): Ride => {
+    const shift = Date.UTC(2026, 9, 14) - daysAgo * 86_400_000 - r.startTime!
+    const time = r.track.time!.map((t) => t + shift)
+    return { ...r, id, startTime: r.startTime! + shift, track: { ...r.track, time } }
+  }
+  const subject = (r: Ride) => ({ ride: r, analysis: analyze(r) })
+
+  test('skips a recording that was not on a bike and a very different ride', () => {
+    const today = at(ride([{ seconds: 1500, kmh: 18 }]), 0, 'today')
+    const car = at(ride([{ seconds: 30, kmh: 15 }, { seconds: 3000, kmh: 41 }]), 1, 'car')
+    const longOne = at(ride([{ seconds: 9000, kmh: 18 }]), 2, 'long')
+    const similar = at(ride([{ seconds: 1600, kmh: 17 }]), 5, 'similar')
+    const pick = defaultComparison(subject(today), [car, longOne, similar].map(subject))
+    expect(pick?.ride.id).toBe('similar')
+  })
+
+  test('falls back to the latest usable ride when none is alike', () => {
+    const today = at(ride([{ seconds: 1500, kmh: 18 }]), 0, 'today')
+    const longOne = at(ride([{ seconds: 9000, kmh: 18 }]), 2, 'long')
+    const longer = at(ride([{ seconds: 12000, kmh: 18 }]), 4, 'longer')
+    expect(defaultComparison(subject(today), [longer, longOne].map(subject))?.ride.id).toBe('long')
+  })
+
+  test('sample rides and real rides are never compared', () => {
+    const today = at(ride([{ seconds: 1500, kmh: 18 }]), 0, 'today')
+    const sample = { ...at(ride([{ seconds: 1500, kmh: 18 }]), 1, 'sample'), source: 'sample' as const }
+    expect(defaultComparison(subject(today), [subject(sample)])).toBeNull()
   })
 })

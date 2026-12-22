@@ -1,22 +1,30 @@
 :root {
-  --ink: #111114;
-  --ink-2: #3c3c44;
-  --muted: #6d6d76;
-  --line: #dcdce1;
-  --line-soft: #ececf0;
-  --bg: #ffffff;
-  --soft: #f6f6f8;
-  --violet: #4a3aff;
-  --violet-soft: #ecebff;
-  --warn: #d0401a;
-  --warn-soft: #fde9e2;
-  --climb: #dba28b;
-  --area: #e6e6ea;
+  /* Palette: SaintDiana_v3 (rose, cream, maroon). Text tokens are darkened where
+     needed so every text colour reaches 4.5:1 on its background. */
+  --ink: #4a2229;
+  --ink-2: #6f323c;
+  --muted: #80605a;
+  --line: #e5dad5;
+  --line-soft: #efe4de;
+  --bg: #fdf8f5;
+  --soft: #f7ece6;
+  --accent: #bc5466;
+  --accent-ink: #a8475a;
+  --accent-strong: #9c3a4c;
+  --accent-soft: #fbe1e6;
+  --accent-edge: #f1aab5;
+  --warn: #985510;
+  --warn-ink: #6b3f0a;
+  --warn-soft: #fbe9cf;
+  --ok: #3e9c4a;
+  --climb: #dbaca3;
+  --area: #ece1db;
+  --route: #c9aca6;
   /* Effort ranges: one hue, light to dark */
-  --band-light: #d9d5ff;
-  --band-moderate: #a297ff;
-  --band-vigorous: #4a3aff;
-  --band-above: #1d1578;
+  --band-light: #f9dde2;
+  --band-moderate: #f1aab5;
+  --band-vigorous: #ef7185;
+  --band-above: #6f323c;
 
   font-family: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 16px;
@@ -57,7 +65,7 @@ ol {
 }
 
 a {
-  color: var(--violet);
+  color: var(--accent-ink);
   text-underline-offset: 2px;
 }
 
@@ -70,7 +78,7 @@ textarea {
 }
 
 :focus-visible {
-  outline: 2px solid var(--violet);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -114,7 +122,7 @@ textarea {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #1f9d55;
+  background: var(--ok);
 }
 
 .shell {
@@ -146,6 +154,60 @@ textarea {
   width: 100%;
 }
 
+.rail-group.samples {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.rail-group.samples ul {
+  margin-top: 6px;
+}
+
+.rail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0 12px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.rail-head .link {
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.summary-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 14px;
+  color: var(--warn);
+  text-decoration: none;
+}
+
+.summary-flag::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex: none;
+}
+
+.summary-flag:hover {
+  text-decoration: underline;
+}
+
+.row {
+  scroll-margin-top: 16px;
+}
+
 .ride-item {
   width: 100%;
   display: flex;
@@ -165,7 +227,7 @@ textarea {
 }
 
 .ride-item.active {
-  background: var(--violet-soft);
+  background: var(--accent-soft);
 }
 
 .ride-date {
@@ -257,13 +319,14 @@ textarea {
 }
 
 .btn.primary {
-  background: var(--ink);
-  border-color: var(--ink);
+  background: var(--accent-ink);
+  border-color: var(--accent-ink);
   color: #fff;
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: #2a2a31;
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
 }
 
 .btn.small {
@@ -289,7 +352,7 @@ textarea {
 
 .notice.warn {
   background: var(--warn-soft);
-  color: #7a2410;
+  color: var(--warn-ink);
 }
 
 .notice span {
@@ -341,7 +404,7 @@ textarea {
 }
 
 .label {
-  color: var(--violet);
+  color: var(--accent-ink);
   padding-top: 4px;
 }
 
@@ -379,8 +442,8 @@ textarea {
 }
 
 .badge.note {
-  background: var(--violet-soft);
-  color: #3527c9;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
 }
 
 .inline-form {
@@ -537,14 +600,14 @@ input[type='number'] {
 .key.fast {
   width: 2.5px;
   height: 12px;
-  background: var(--violet);
+  background: var(--accent);
 }
 
 .key.hardest {
   width: 12px;
   height: 10px;
-  background: var(--violet-soft);
-  border: 1px solid #cdc9ff;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-edge);
   border-radius: 2px;
 }
 
@@ -568,7 +631,7 @@ input[type='number'] {
 }
 
 .chart .fast-line {
-  stroke: var(--violet);
+  stroke: var(--accent);
   stroke-width: 2.5;
 }
 
@@ -595,7 +658,7 @@ input[type='number'] {
 .chart .grid-label {
   paint-order: stroke;
   stroke: var(--bg);
-  stroke-width: 4px;
+  stroke-width: 5px;
   stroke-linejoin: round;
 }
 
@@ -618,7 +681,7 @@ input[type='number'] {
 }
 
 .chart .hardest {
-  fill: var(--violet-soft);
+  fill: var(--accent-soft);
 }
 
 .tip {
@@ -652,7 +715,7 @@ input[type='number'] {
 
 .route-line {
   fill: none;
-  stroke: #b9b9c1;
+  stroke: var(--route);
   stroke-width: 3;
   stroke-linejoin: round;
   stroke-linecap: round;
@@ -673,7 +736,7 @@ input[type='number'] {
 }
 
 .route-fast {
-  fill: var(--violet);
+  fill: var(--accent);
   stroke: var(--bg);
   stroke-width: 2;
 }
@@ -745,7 +808,7 @@ textarea {
 }
 
 .drop {
-  border: 1.5px dashed #b4b4be;
+  border: 1.5px dashed var(--accent-edge);
   border-radius: 12px;
   padding: 34px 24px;
   text-align: center;
@@ -758,8 +821,8 @@ textarea {
 }
 
 .drop.over {
-  border-color: var(--violet);
-  background: var(--violet-soft);
+  border-color: var(--accent-ink);
+  background: var(--accent-soft);
 }
 
 .drop-title {
@@ -778,7 +841,7 @@ textarea {
   border: 0;
   background: none;
   font: inherit;
-  color: var(--violet);
+  color: var(--accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -817,7 +880,7 @@ textarea {
 }
 
 .way-tag.best {
-  color: var(--violet);
+  color: var(--accent-ink);
 }
 
 .way h3 {
@@ -878,7 +941,7 @@ textarea {
 .meter span {
   display: block;
   height: 100%;
-  background: var(--violet);
+  background: var(--accent);
   border-radius: 4px;
   transition: width 0.2s;
 }
@@ -949,11 +1012,11 @@ textarea {
   padding: 0;
   width: min(520px, calc(100vw - 32px));
   color: var(--ink);
-  box-shadow: 0 24px 80px rgb(17 17 20 / 0.28);
+  box-shadow: 0 24px 80px rgb(111 50 60 / 0.25);
 }
 
 .dialog::backdrop {
-  background: rgb(17 17 20 / 0.4);
+  background: rgb(74 34 41 / 0.4);
 }
 
 .dialog-body {
@@ -1054,6 +1117,28 @@ legend {
     margin: 0;
     flex-direction: row;
     gap: 6px;
+  }
+
+  .rail-group.samples {
+    margin: 0 0 0 4px;
+    padding: 0 0 0 10px;
+    border-top: 0;
+    border-left: 1px solid var(--line-soft);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .rail-group.samples ul {
+    margin: 0;
+  }
+
+  .rail-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 0;
+    white-space: nowrap;
   }
 
   .add-btn {

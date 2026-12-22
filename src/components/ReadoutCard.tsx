@@ -15,13 +15,20 @@ type Props = {
 }
 
 export function ReadoutCard({ readout, settings, onSettings, others, compareId, onCompare }: Props) {
+  const check = readout.rows.find((r) => r.key === 'check')
   return (
     <article className="card readout" aria-label="Ride readout">
       <p className="eyebrow">{readout.header.join('  ·  ')}</p>
       <h1 className="summary">{readout.summary}</h1>
+      {/* Data problems sit in the last row; a reader who stops at the summary still needs to know. */}
+      {check?.warn && (
+        <a className="summary-flag" href="#row-check">
+          Some of this file looks wrong, so read it with care. See Data check.
+        </a>
+      )}
       <dl className="rows">
         {readout.rows.map((row) => (
-          <div className="row" key={row.key}>
+          <div className="row" key={row.key} id={`row-${row.key}`}>
             <dt className={row.warn ? 'label warn' : 'label'}>{row.label}</dt>
             <dd>
               <p>{row.text}</p>
@@ -34,7 +41,7 @@ export function ReadoutCard({ readout, settings, onSettings, others, compareId, 
                 <label className="pick">
                   Compare with
                   <select value={compareId ?? ''} onChange={(e) => onCompare(e.target.value || null)}>
-                    <option value="">the ride before this one</option>
+                    <option value="">the latest ride like this one</option>
                     {others.map((r) => (
                       <option key={r.id} value={r.id}>
                         {shortDate(r.startTime)}

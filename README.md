@@ -15,7 +15,7 @@ A Sheridan Interaction Design portfolio project (Portfolio 1, Project 3) by Yiya
 | Where it got hard | The climbs, the speed held on them, and the stretch with the highest heart rate | Elevation, speed, heart rate |
 | Stops | Stops of 90 seconds or more, and the shorter pauses in total. Waiting at the start before getting going is said separately and not counted | Speed |
 | Fastest | Top speed, where, and whether it was downhill. Speeds flagged by the data check are left out | Speed, elevation |
-| Vs last ride | Distance, speed and heart rate against the ride before; says "same route" when it is | The rides already added |
+| Vs last ride | Distance, speed and heart rate against the latest earlier ride like this one (skipping recordings flagged as not on a bike), or any ride the rider picks; says "same route" when it is | The rides already added |
 | Data check | GPS jumps, speed that jumps faster than a bike can accelerate, stretches or whole recordings too fast for a bike (a car, bus or train), drift while stopped, a device distance that disagrees with the track, a recording left running, elevation written as 0 m, gaps in heart rate | The file itself |
 
 Two rules run through all of it:

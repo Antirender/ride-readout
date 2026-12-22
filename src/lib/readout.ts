@@ -353,6 +353,36 @@ export function sameRoute(a: Analysis, b: Analysis): boolean {
   return lengthOk && near(a.start, b.start) && near(a.end, b.end)
 }
 
+/** Terrain alike enough that a change in speed says something about the rider. */
+export function likeForLike(a: Analysis, b: Analysis): boolean {
+  if (sameRoute(a, b)) return true
+  const perKm = (x: Analysis) => (x.distanceM > 0 ? x.gainM / (x.distanceM / 1000) : 0)
+  return (
+    Math.abs(a.distanceM - b.distanceM) <= b.distanceM * 0.3 &&
+    (!a.hasEle || !b.hasEle || Math.abs(perKm(a) - perKm(b)) <= Math.max(3, perKm(b) * 0.3))
+  )
+}
+
+/**
+ * The ride to compare with when the rider hasn't picked one: the most recent
+ * earlier ride that is like this one, skipping recordings that weren't on a bike.
+ * Sample rides only ever compare with each other.
+ */
+export function defaultComparison(cur: Subject, earlier: Subject[]): Subject | null {
+  if (cur.ride.startTime === null) return null
+  const pool = earlier
+    .filter((x) => x.ride.id !== cur.ride.id && x.ride.startTime !== null && x.ride.startTime < cur.ride.startTime!)
+    .filter((x) => (x.ride.source === 'sample') === (cur.ride.source === 'sample'))
+    .filter((x) => x.analysis.hasTime && !x.analysis.inVehicle && !x.analysis.issues.some((i) => i.kind === 'too-short'))
+    .sort((p, q) => q.ride.startTime! - p.ride.startTime!)
+  return (
+    pool.find((x) => sameRoute(cur.analysis, x.analysis)) ??
+    pool.find((x) => likeForLike(cur.analysis, x.analysis)) ??
+    pool[0] ??
+    null
+  )
+}
+
 function compareRow(cur: Subject, prev: Subject | null, f: Fmt): Row {
   const label = 'Vs last ride'
   if (!prev) return { key: 'compare', label, text: 'Needs a second ride. Add one to compare.' }
@@ -394,11 +424,7 @@ function compareRow(cur: Subject, prev: Subject | null, f: Fmt): Row {
   let text = `${head}: ${joinList(facts)}.`
 
   // Terrain has to be alike before speed says anything about the rider.
-  const perKm = (x: Analysis) => (x.distanceM > 0 ? x.gainM / (x.distanceM / 1000) : 0)
-  const alike =
-    same ||
-    (Math.abs(dDist) <= b.distanceM * 0.3 &&
-      (!a.hasEle || !b.hasEle || Math.abs(perKm(a) - perKm(b)) <= Math.max(3, perKm(b) * 0.3)))
+  const alike = likeForLike(a, b)
 
   // A recording that was partly in a car says nothing about the rider.
   if (a.inVehicle || b.inVehicle) {
