@@ -19,7 +19,7 @@
   --ok: #3e9c4a;
   --climb: #dbaca3;
   --area: #ece1db;
-  --route: #c9aca6;
+  --route: #9c7a74;
   /* Effort ranges: one hue, light to dark */
   --band-light: #f9dde2;
   --band-moderate: #f1aab5;
@@ -31,6 +31,7 @@
   line-height: 1.5;
   color: var(--ink);
   background: var(--bg);
+  accent-color: var(--accent);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -1012,6 +1013,7 @@ textarea {
   padding: 0;
   width: min(520px, calc(100vw - 32px));
   color: var(--ink);
+  background: var(--bg);
   box-shadow: 0 24px 80px rgb(111 50 60 / 0.25);
 }
 
